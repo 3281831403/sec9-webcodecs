@@ -27,13 +27,14 @@ def parse_codec(text):
     """Split a codec string into its family and dotted hexadecimal parameters."""
     if not isinstance(text, str):
         raise ValueError("invalid codec")
-    text = text.lower()
     if not (1 <= len(text) <= 32):
         raise ValueError("invalid codec")
     if text != text.strip():
         raise ValueError("invalid codec")
     parts = text.split(".")
     family = parts[0]
+    if family not in _FAMILIES:
+        raise ValueError("invalid codec")
     parameters = []
     if len(parts) > 1:
         if len(parts) > 6:
@@ -58,7 +59,7 @@ def configure_encoder(config):
     framerate = config.get("framerate")
     latency = config.get("latency")
     interval = config.get("keyframe_interval")
-    if type(width) is not int or not (1 <= width <= 8192):
+    if type(width) is not int or not (1 <= width <= _MAX_SIDE):
         raise ValueError("invalid width")
     if type(height) is not int or not (1 <= height <= _MAX_SIDE):
         raise ValueError("invalid height")
@@ -89,7 +90,7 @@ def configure_encoder(config):
 
 def encode_frame(state, frame):
     """Queue one frame after checking order, key cadence and queue depth."""
-    if not isinstance(state, dict) or state.get("phase") not in ("configured", "encoding", "flushed"):
+    if not isinstance(state, dict) or state.get("phase") not in ("configured", "encoding"):
         raise ValueError("bad phase")
     if not isinstance(frame, dict):
         raise ValueError("invalid frame")
@@ -106,12 +107,14 @@ def encode_frame(state, frame):
     if type(size) is not int or not (1 <= size <= _MAX_SIZE):
         raise ValueError("invalid size")
     index = state["index"]
-    if state["phase"] == "encoding" and timestamp < state["last"]:
+    if index == 0 and not key:
+        raise ValueError("key frame required")
+    if state["phase"] == "encoding" and timestamp <= state["last"]:
         raise ValueError("timestamp not increasing")
     interval = state["config"]["keyframe_interval"]
-    if (index + 1) % interval == 0 and not key:
+    if index > 0 and index % interval == 0 and not key:
         raise ValueError("key frame required")
-    if len(state["chunks"]) >= 64:
+    if len(state["chunks"]) >= _MAX_QUEUE:
         raise ValueError("queue full")
     chunk = {"timestamp": timestamp, "duration": duration, "key": key, "size": size}
     queued = dict(state)
@@ -124,7 +127,7 @@ def encode_frame(state, frame):
 
 def flush_encoder(state):
     """Emit every queued chunk and move to the flushed phase."""
-    if not isinstance(state, dict) or state.get("phase") not in ("configured", "encoding"):
+    if not isinstance(state, dict) or state.get("phase") != "encoding":
         raise ValueError("bad phase")
     flushed = dict(state)
     flushed["phase"] = "flushed"
@@ -174,7 +177,7 @@ def encode_chunk(chunk):
         raise ValueError("invalid chunk")
     if type(size) is not int or not (1 <= size <= _MAX_SIZE):
         raise ValueError("invalid chunk")
-    return "wcc1 %x %08x %d %06x" % (timestamp, duration, 1 if key else 0, size)
+    return "wcc1 %016x %08x %d %06x" % (timestamp, duration, 1 if key else 0, size)
 
 
 def decode_chunk(text):
